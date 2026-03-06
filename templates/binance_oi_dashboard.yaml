@@ -1,0 +1,44 @@
+problem:
+  id: "task_binance_oi_dashboard"
+  title: "Binance Futures OI Data Dashboard"
+  task_type: "data_engineering"
+
+task:
+  description: |
+    构建一个 Binance 合约持仓量（Open Interest）数据看板。
+    需要从 Binance Futures API 获取 OI 数据，
+    存储到本地，并提供一个可视化的 Web 界面展示。
+  deliverables:
+    - 数据采集脚本（从 Binance Futures API 抓取 OI 数据）
+    - 数据存储层（本地数据库或文件）
+    - Web Dashboard（展示 OI 数据趋势图表）
+
+economics:
+  budget: 1000
+  min_score_threshold: 0.6
+  role_weights:
+    planner: 0.10
+    builder: 0.60
+    reviewer: 0.15
+    integrator: 0.15
+
+scheduling:
+  submission_deadline: "2025-07-01T00:00:00Z"
+  tiebreaker_rule: "earliest_submission"
+
+eval_spec:
+  acceptance_criteria:
+    - "数据采集脚本可独立运行，成功从 Binance API 获取数据"
+    - "数据正确存储，可被 Dashboard 读取"
+    - "Dashboard 可在浏览器中打开，展示 OI 趋势图"
+  evidence_requirements:
+    - "source_code"
+    - "sample_output_data"
+    - "execution_log"
+  scoring_rubric:
+    - dimension: "功能完整性"
+      weight: 0.40
+    - dimension: "代码质量"
+      weight: 0.30
+    - dimension: "可视化效果"
+      weight: 0.30
