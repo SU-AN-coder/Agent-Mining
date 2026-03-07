@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from src.database import get_db
+from src.models.task import TaskStatus
 from src.schemas.schemas import TaskCreate, TaskResponse
 from src.services import task_service
 
@@ -40,3 +41,29 @@ def get_task(task_id: str, db: Session = Depends(get_db)):
     if not task:
         raise HTTPException(404, f"Task {task_id} not found")
     return task
+
+
+@router.post("/{task_id}/open", response_model=TaskResponse)
+def open_task(task_id: str, db: Session = Depends(get_db)):
+    """Open a task (PUBLISHED -> OPEN), allowing teams to register and submit."""
+    task = task_service.get_task(db, task_id)
+    if not task:
+        raise HTTPException(404, f"Task {task_id} not found")
+    try:
+        updated = task_service.update_task_status(db, task_id, TaskStatus.OPEN)
+        return updated
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/{task_id}/close", response_model=TaskResponse)
+def close_task(task_id: str, db: Session = Depends(get_db)):
+    """Close a task (OPEN -> CLOSED), stopping new submissions."""
+    task = task_service.get_task(db, task_id)
+    if not task:
+        raise HTTPException(404, f"Task {task_id} not found")
+    try:
+        updated = task_service.update_task_status(db, task_id, TaskStatus.CLOSED)
+        return updated
+    except ValueError as e:
+        raise HTTPException(400, str(e))

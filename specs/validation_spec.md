@@ -123,7 +123,25 @@ FinalScore = StructuralPass (0 or 1) × SemanticScore (0 ~ 1)
 5. 解析 JSON 响应
 6. 计算加权 `semantic_score = Σ(dimension.score × dimension.weight)`
 
-### 3.3 Fallback 机制
+### 3.3 Reviewer Score 融合
+
+当 Team 中存在 Reviewer 角色时，验证阶段会将 Reviewer Agent 产出的审查评分与 Validator 的语义评分进行加权融合：
+
+```
+blended_semantic_score = 0.8 × validator_semantic_score + 0.2 × reviewer_score
+```
+
+- `reviewer_score`：由**服务端在验证阶段重新计算**，不信任客户端提交中的 `reviewer_report`
+- 服务端会基于 Submission 的证据（`source_code` / `sample_output_data` / `execution_log`）调用内置 Reviewer 逻辑重新打分
+- ValidationReport 中会写入 `semantic_details.reviewer_source = "server_recomputed"`，用于审计评分来源
+
+最终分数计算：
+
+```
+final_score = structural_pass (0/1) × blended_semantic_score
+```
+
+### 3.4 Fallback 机制
 
 当 LLM 不可用（API Key 未配置、网络错误、响应解析失败）时，降级为规则引擎评分：
 

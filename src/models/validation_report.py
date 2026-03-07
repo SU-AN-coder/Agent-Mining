@@ -1,7 +1,6 @@
 """ValidationReport ORM model."""
-from datetime import datetime
-
 from sqlalchemy import Column, String, Float, Boolean, DateTime, ForeignKey, JSON
+from src.config import utcnow
 from src.database import Base
 
 
@@ -25,4 +24,4 @@ class ValidationReport(Base):
     # Final
     final_score = Column(Float, nullable=False, default=0.0)
 
-    validated_at = Column(DateTime, default=datetime.utcnow)
+    validated_at = Column(DateTime, default=utcnow)

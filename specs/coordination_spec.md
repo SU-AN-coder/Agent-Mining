@@ -13,8 +13,12 @@
 ┌──────────┐     ┌──────────────────────────────┐     ┌──────────┐     ┌────────────┐
 │ Planner  │ ──→ │ Builder_Data + Builder_Dash  │ ──→ │ Reviewer │ ──→ │ Integrator │ ──→ Submit
 └──────────┘     └──────────────────────────────┘     └──────────┘     └────────────┘
-                        (并行执行)
+                     (同角色串行，跨角色并行)
 ```
+
+**并行规则**：Planner 生成的子任务依赖关系默认为**同角色串行、跨角色并行**。例如：
+- `subtask_1`（builder_data）→ `subtask_2`（builder_data）：串行（subtask_2 依赖 subtask_1）
+- `subtask_2`（builder_data）与 `subtask_3`（builder_dashboard）：并行（不同角色，无依赖）
 
 ### 消息传递格式
 
@@ -276,3 +280,28 @@ Agent 之间通过结构化 JSON 消息传递中间产出：
 - 具体任务内容完全由 Problem Template 注入
 
 这意味着：更换 Problem Template（如换成 "GitHub PR Review Bot"），无需修改任何 Agent Prompt，系统即可支持新任务。
+
+---
+
+## 6. 错误处理与重复提交
+
+### 6.1 Agent 执行失败
+
+当 Pipeline 中某个 Agent 执行失败时：
+- 该 Agent 的输出被标记为空（空字典 `{}`）
+- Pipeline 继续执行后续 Agent（Reviewer / Integrator 收到的是不完整输入）
+- 最终交付物会在 Validator 结构性检查中被扣分或标记为不合格
+
+### 6.2 重复提交防护
+
+同一 Team 对同一 Task 仅允许提交一次。如果尝试重复提交：
+- 返回 HTTP 400 错误：`"Team {team_id} has already submitted for task {task_id}"`
+- 已有提交不会被覆盖
+
+### 6.3 状态约束违反
+
+所有状态转换均经过严格校验：
+- 在非 OPEN 状态的任务上注册 Team 或提交 → HTTP 400
+- 在非 CLOSED 状态的任务上触发验证 → HTTP 400
+- 在非 VALIDATING 状态的任务上触发结算 → HTTP 400
+- 尝试非法状态逆转（如 CLOSED → OPEN）→ HTTP 400

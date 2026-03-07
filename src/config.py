@@ -1,8 +1,14 @@
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Project root
 BASE_DIR = Path(__file__).resolve().parent.parent
+
+
+def utcnow() -> datetime:
+    """Return current UTC time as naive datetime (SQLite compatible, deprecation-free)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 # Database
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{BASE_DIR / 'agent_mining.db'}")

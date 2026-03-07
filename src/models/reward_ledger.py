@@ -1,8 +1,8 @@
 """RewardLedger ORM model."""
 import enum
-from datetime import datetime
 
 from sqlalchemy import Column, String, Float, DateTime, ForeignKey, Enum
+from src.config import utcnow
 from src.database import Base
 
 
@@ -24,4 +24,4 @@ class RewardLedger(Base):
     amount = Column(Float, nullable=False)
     reward_type = Column(Enum(RewardType), nullable=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)

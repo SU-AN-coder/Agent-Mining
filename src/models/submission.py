@@ -1,7 +1,6 @@
 """Submission ORM model."""
-from datetime import datetime
-
 from sqlalchemy import Column, String, DateTime, ForeignKey, JSON
+from src.config import utcnow
 from src.database import Base
 
 
@@ -18,4 +17,4 @@ class Submission(Base):
     # Optional: team-declared contribution split  { agent_id: ratio }
     contribution_split = Column(JSON, nullable=True)
 
-    submitted_at = Column(DateTime, default=datetime.utcnow)
+    submitted_at = Column(DateTime, default=utcnow)

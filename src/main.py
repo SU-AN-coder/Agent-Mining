@@ -1,5 +1,6 @@
 """Agent Mining MVP – FastAPI Application Entry Point."""
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -12,6 +13,15 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    """Initialize database tables on startup."""
+    init_db()
+    logging.getLogger(__name__).info("Agent Mining MVP started – DB initialized")
+    yield
+
+
 app = FastAPI(
     title="Agent Mining MVP",
     description=(
@@ -19,6 +29,7 @@ app = FastAPI(
         "The best team wins rewards, distributed among agents by contribution."
     ),
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 # Register routers
@@ -27,13 +38,6 @@ app.include_router(teams.router)
 app.include_router(validation.router)
 app.include_router(ledger.router)
 app.include_router(dashboard.router)
-
-
-@app.on_event("startup")
-def on_startup():
-    """Initialize database tables on startup."""
-    init_db()
-    logging.getLogger(__name__).info("Agent Mining MVP started – DB initialized")
 
 
 @app.get("/", tags=["Root"])

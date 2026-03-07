@@ -1,8 +1,13 @@
-"""Reviewer Agent – checks quality of builder outputs."""
-from datetime import datetime
-from typing import Any, Dict, List
+"""Reviewer Agent – checks quality of builder outputs.
+
+Spec-driven: evaluates builder outputs against the eval_spec's
+acceptance_criteria and scoring_rubric generically, without
+domain-specific keyword matching.
+"""
+from typing import Any, Dict, List, Tuple
 
 from src.agents.base_agent import BaseAgent
+from src.config import utcnow
 
 
 class ReviewerAgent(BaseAgent):
@@ -35,11 +40,12 @@ class ReviewerAgent(BaseAgent):
         # Score dimensions
         dimension_scores = []
         for dim in rubric:
-            score = self._score_dimension(dim["dimension"], builder_outputs)
+            dim_name = dim["dimension"] if isinstance(dim, dict) else str(dim)
+            score = self._score_dimension(dim_name, builder_outputs)
             dimension_scores.append({
-                "dimension": dim["dimension"],
+                "dimension": dim_name,
                 "score": score,
-                "comment": f"Heuristic review score for {dim['dimension']}",
+                "comment": f"Heuristic review score for {dim_name}",
             })
 
         all_passed = all(c["passed"] for c in criteria_checks)
@@ -61,53 +67,74 @@ class ReviewerAgent(BaseAgent):
             "dimension_scores": dimension_scores,
             "issues": issues,
             "approved": all_passed,
-            "reviewed_at": datetime.utcnow().isoformat(),
+            "reviewed_at": utcnow().isoformat(),
         }
 
-        self.send_message("integrator_001", "review_report", result)
+        # Dynamic routing via team context
+        integrator_id = self.resolve_target("integrator")
+        self.send_message(integrator_id, "review_report", result)
         return result
 
-    def _check_criterion(self, criterion: str, outputs: List[Dict]) -> tuple:
-        """Simple heuristic check for a criterion."""
-        crit_lower = criterion.lower()
+    # ── Generic criterion checking ────────────────────────────────────
+
+    def _check_criterion(
+        self, criterion: str, outputs: List[Dict]
+    ) -> Tuple[bool, str]:
+        """Generic heuristic: check whether the builder outputs contain
+        evidence that the criterion may be satisfied.
+
+        Strategy:
+        1. Flatten all output content into a single text blob
+        2. Check that source files, data, and logs exist
+        3. Look for keyword overlap between criterion text and the content
+        """
         all_content = str(outputs).lower()
+        crit_words = set(criterion.lower().replace("，", " ").replace("、", " ").split())
+        # Remove very common stop-words
+        crit_words -= {"的", "是", "在", "和", "了", "有", "被", "能", "可", "要",
+                       "a", "the", "is", "in", "and", "or", "to", "for", "can", "be"}
 
-        if "数据采集" in crit_lower or "脚本" in crit_lower:
-            has_script = "oi_collector" in all_content or "collector" in all_content
-            return has_script, "Data collection script found" if has_script else "No data collection script"
+        # Evidence signals
+        has_code = "source_files" in all_content or "filename" in all_content
+        has_data = "sample_output_data" in all_content or "data" in all_content
+        has_log = "execution_log" in all_content or "log" in all_content
 
-        if "存储" in crit_lower or "数据" in crit_lower:
-            has_data = "sample_output_data" in all_content or "json" in all_content
-            return has_data, "Data storage evidence found" if has_data else "No data storage evidence"
+        # Keyword overlap: what fraction of criterion words appear in content?
+        if crit_words:
+            overlap = sum(1 for w in crit_words if w in all_content) / len(crit_words)
+        else:
+            overlap = 1.0
 
-        if "dashboard" in crit_lower or "浏览器" in crit_lower or "可视化" in crit_lower:
-            has_html = "html" in all_content or "dashboard" in all_content
-            return has_html, "Dashboard HTML found" if has_html else "No dashboard found"
+        passed = (has_code or has_data or has_log) and overlap >= 0.3
 
-        # Default: pass if any content exists
-        return len(outputs) > 0, "Content exists"
+        if passed:
+            return True, f"Evidence found (overlap={overlap:.0%}, code={has_code}, data={has_data}, log={has_log})"
+        return False, f"Insufficient evidence (overlap={overlap:.0%})"
 
     def _score_dimension(self, dimension: str, outputs: List[Dict]) -> float:
-        """Simple heuristic scoring."""
+        """Generic heuristic scoring based on output richness."""
         all_content = str(outputs).lower()
-        dim_lower = dimension.lower()
 
-        if "完整" in dim_lower or "功能" in dim_lower:
-            score = 0.5
-            if "oi_collector" in all_content:
-                score += 0.15
-            if "dashboard" in all_content:
-                score += 0.15
-            if "sample_output_data" in all_content:
-                score += 0.10
-            return min(score, 1.0)
+        # Base score from content volume
+        content_len = len(all_content)
+        if content_len > 5000:
+            base = 0.70
+        elif content_len > 2000:
+            base = 0.60
+        elif content_len > 500:
+            base = 0.50
+        else:
+            base = 0.30
 
-        if "代码" in dim_lower or "质量" in dim_lower:
-            return 0.75  # Simulated
+        # Bonuses for different evidence types
+        bonus = 0.0
+        if "source_files" in all_content:
+            bonus += 0.10
+        if "sample_output_data" in all_content:
+            bonus += 0.05
+        if "execution_log" in all_content:
+            bonus += 0.05
+        if "html" in all_content or "chart" in all_content:
+            bonus += 0.05
 
-        if "可视化" in dim_lower or "效果" in dim_lower:
-            if "chart" in all_content:
-                return 0.80
-            return 0.50
-
-        return 0.60
+        return min(base + bonus, 1.0)

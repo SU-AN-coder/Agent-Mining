@@ -1,8 +1,7 @@
 """Team & TeamAgent ORM models."""
-from datetime import datetime
-
 from sqlalchemy import Column, String, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
+from src.config import utcnow
 from src.database import Base
 
 
@@ -13,7 +12,7 @@ class Team(Base):
     task_id = Column(String, ForeignKey("tasks.id"), nullable=False)
     name = Column(String, nullable=False)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
     members = relationship("TeamAgent", back_populates="team", cascade="all, delete-orphan")
 

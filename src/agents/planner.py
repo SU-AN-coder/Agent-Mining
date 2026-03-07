@@ -1,5 +1,9 @@
-"""Planner Agent – analyzes task spec and creates work breakdown."""
-from typing import Any, Dict
+"""Planner Agent – analyzes task spec and creates work breakdown.
+
+Spec-driven: reads task description, deliverables, and eval_spec to
+dynamically generate subtasks.  No domain-specific logic is hardcoded.
+"""
+from typing import Any, Dict, List
 
 from src.agents.base_agent import BaseAgent
 
@@ -10,61 +14,112 @@ class PlannerAgent(BaseAgent):
     def __init__(self, agent_id: str = "planner_001", name: str = "Planner Alpha"):
         super().__init__(agent_id, name, role="planner")
 
+    # ── helpers ────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _assign_role(index: int, total: int) -> str:
+        """Heuristic role mapper:
+        - First half of deliverables → builder_data
+        - Second half → builder_dashboard
+        If only one deliverable, assign to builder_data.
+        """
+        if total <= 1:
+            return "builder_data"
+        return "builder_data" if index < total / 2 else "builder_dashboard"
+
+    @staticmethod
+    def _extract_criteria(eval_spec: Dict, deliverable_idx: int) -> List[str]:
+        """Return acceptance criteria relevant to the deliverable index."""
+        criteria = eval_spec.get("acceptance_criteria", [])
+        if not criteria:
+            return ["交付物可正常运行"]
+        # Distribute criteria across deliverables round-robin
+        return [c for i, c in enumerate(criteria) if i % max(1, len(criteria)) == deliverable_idx % max(1, len(criteria))] or [criteria[0]]
+
+    @staticmethod
+    def _artifact_type(role: str, deliverable: str) -> str:
+        """Infer expected artifact type for downstream routing/rendering."""
+        text = (deliverable or "").lower()
+        if role == "builder_dashboard" or "dashboard" in text or "可视化" in text:
+            return "dashboard_html"
+        if "script" in text or "脚本" in text or "data" in text or "数据" in text:
+            return "data_collector"
+        return "generic_artifact"
+
+    # ── execute ────────────────────────────────────────────────────────
+
     def execute(self, input_data: Dict[str, Any]) -> Dict[str, Any]:
         task_desc = input_data.get("description", "")
-        deliverables = input_data.get("deliverables", [])
-        eval_spec = input_data.get("eval_spec", {})
+        deliverables: List[str] = input_data.get("deliverables", [])
+        eval_spec: Dict = input_data.get("eval_spec", {})
+
+        # Build rubric summary for analysis
+        rubric = eval_spec.get("scoring_rubric", [])
+        rubric_summary = "; ".join(
+            f"{d.get('dimension', d)}({d.get('weight', '?')})"
+            if isinstance(d, dict) else str(d)
+            for d in rubric
+        ) or "未指定"
+
+        # Dynamically generate subtasks from deliverables list
+        # Dependencies are intra-role only: subtasks for the same role are
+        # sequential, but different roles can execute in parallel.
+        subtasks = []
+        _role_last: Dict[str, str] = {}  # role -> last subtask id
+        for idx, deliverable in enumerate(deliverables):
+            role = self._assign_role(idx, len(deliverables))
+            criteria = self._extract_criteria(eval_spec, idx)
+            st_id = f"subtask_{idx + 1}"
+            deps = [_role_last[role]] if role in _role_last else []
+            _role_last[role] = st_id
+            subtasks.append({
+                "id": st_id,
+                "assigned_to": role,
+                "title": deliverable,
+                "description": (
+                    f"根据任务需求实现以下交付物：{deliverable}。\n"
+                    f"任务背景：{task_desc[:200]}"
+                ),
+                "expected_output": f"可验证的交付物：{deliverable}",
+                "acceptance_criteria": criteria,
+                "priority": "high" if idx == 0 else "medium",
+                "dependencies": deps,
+                "inputs_from": deps,
+                "artifact_type": self._artifact_type(role, deliverable),
+            })
+
+        # If no deliverables at all, create a single generic subtask
+        if not subtasks:
+            subtasks.append({
+                "id": "subtask_1",
+                "assigned_to": "builder_data",
+                "title": "完成任务要求",
+                "description": task_desc[:300],
+                "expected_output": "任务交付物",
+                "acceptance_criteria": eval_spec.get("acceptance_criteria", []),
+                "priority": "high",
+                "dependencies": [],
+                "inputs_from": [],
+                "artifact_type": "generic_artifact",
+            })
 
         plan = {
             "task_analysis": (
-                f"任务要求构建数据看板系统。核心交付物包括：{', '.join(deliverables)}。"
-                f"评分维度侧重功能完整性(40%)和代码/可视化质量(各30%)。"
+                f"任务描述：{task_desc[:200]}。"
+                f"共有 {len(deliverables)} 项交付物。"
+                f"评分维度：{rubric_summary}。"
             ),
-            "subtasks": [
-                {
-                    "id": "subtask_data_collection",
-                    "assigned_to": "builder_data",
-                    "title": "实现数据采集脚本",
-                    "description": (
-                        "编写 Python 脚本，从 Binance Futures API 获取 Open Interest 数据。"
-                        "支持多币种(BTCUSDT, ETHUSDT等)，存储到 SQLite 或 JSON。"
-                    ),
-                    "expected_output": "可运行的采集脚本 + 示例数据 + 执行日志",
-                    "acceptance_criteria": [
-                        "脚本可独立运行",
-                        "成功从 Binance API 获取数据",
-                        "数据正确存储可被读取",
-                    ],
-                    "priority": "high",
-                    "dependencies": [],
-                },
-                {
-                    "id": "subtask_dashboard",
-                    "assigned_to": "builder_dashboard",
-                    "title": "实现 Web Dashboard",
-                    "description": (
-                        "创建一个 HTML + Chart.js 的 Web 页面，展示 OI 数据趋势图。"
-                        "支持多币种选择，展示时间序列折线图。"
-                    ),
-                    "expected_output": "可在浏览器中打开的 Dashboard 页面",
-                    "acceptance_criteria": [
-                        "Dashboard 可在浏览器中打开",
-                        "展示 OI 趋势折线图",
-                        "界面有标题、图例、坐标轴标签",
-                    ],
-                    "priority": "high",
-                    "dependencies": ["subtask_data_collection"],
-                },
-            ],
+            "subtasks": subtasks,
             "integration_notes": (
-                "数据采集模块输出 JSON/SQLite 格式的 OI 数据，"
-                "Dashboard 读取该数据并通过 Chart.js 渲染趋势图。"
-                "需确保数据格式接口一致。"
+                f"共 {len(subtasks)} 个子任务，"
+                "各模块输出需保持接口一致，由 Integrator 做最终整合。"
             ),
         }
 
-        # Send messages to builders
-        self.send_message("builder_data_001", "task_assignment", plan["subtasks"][0])
-        self.send_message("builder_dashboard_001", "task_assignment", plan["subtasks"][1])
+        # Route subtasks to corresponding builders via dynamic IDs
+        for st in subtasks:
+            target_role = st["assigned_to"]
+            target_id = self.resolve_target(target_role)
+            self.send_message(target_id, "task_assignment", st)
 
         return plan

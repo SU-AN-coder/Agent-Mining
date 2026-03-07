@@ -40,6 +40,20 @@ eval_spec:      # 验收标准与评分维度
 | min_score_threshold | float (0~1) | ✅ | 最低合格分数，低于此分数视为无合格提交 |
 | role_weights | map[string, float] | ✅ | 默认角色分成权重，所有权重之和必须 = 1.0 |
 
+**role_weights 拆分规则**：
+
+`builder` 权重会在结算时自动拆分给 `builder_data` 和 `builder_dashboard`。拆分策略根据实际参与的 Builder 子角色决定：
+
+```
+if team has both builder_data and builder_dashboard:
+    builder_data_weight   = role_weights["builder"] × 0.5
+    builder_dashboard_weight = role_weights["builder"] × 0.5
+elif team has only one builder sub-role:
+    that_builder_weight = role_weights["builder"]
+```
+
+在 Team 注册时，Agent 的 role 字段可以是 `builder_data` 或 `builder_dashboard`，但 `role_weights` 中只需声明 `builder` 的总权重。
+
 ### 1.4 `scheduling` — 时间约束
 
 | 字段 | 类型 | 必填 | 说明 |

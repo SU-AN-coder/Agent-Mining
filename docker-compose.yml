@@ -6,10 +6,25 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=sqlite:///agent_mining.db
+      - DATABASE_URL=sqlite:////app/data/agent_mining.db
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-https://api.openai.com/v1}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4o-mini}
     volumes:
       - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://127.0.0.1:8000/docs', timeout=5).raise_for_status()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
     restart: unless-stopped
+
+  e2e:
+    build: .
+    depends_on:
+      agent-mining:
+        condition: service_healthy
+    environment:
+      - BASE_URL=http://agent-mining:8000
+    command: ["python", "demo/run_e2e.py"]

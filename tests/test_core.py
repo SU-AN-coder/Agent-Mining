@@ -3,6 +3,7 @@ import pytest
 from fastapi.testclient import TestClient
 from src.main import app
 from src.database import Base, engine
+from src.services.orchestrator import run_team_pipeline
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +47,19 @@ class TestTaskLifecycle:
         assert resp.status_code == 201
         data = resp.json()
         assert data["id"] == "test_task_001"
-        assert data["status"] == "OPEN"
+        assert data["status"] == "PUBLISHED"
+
+    def test_open_task(self):
+        client.post("/tasks", json=TASK_PAYLOAD)
+        resp = client.post("/tasks/test_task_001/open")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "OPEN"
+
+    def test_cannot_open_already_open_task(self):
+        client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
+        resp = client.post("/tasks/test_task_001/open")
+        assert resp.status_code == 400
 
     def test_duplicate_task(self):
         client.post("/tasks", json=TASK_PAYLOAD)
@@ -69,12 +82,99 @@ class TestTaskLifecycle:
         resp = client.get("/tasks/nonexistent")
         assert resp.status_code == 404
 
+    def test_close_task(self):
+        client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
+        resp = client.post("/tasks/test_task_001/close")
+        assert resp.status_code == 200
+        assert resp.json()["status"] == "CLOSED"
+
+    def test_cannot_validate_open_task(self):
+        """Spec: only CLOSED tasks can be validated (no auto OPEN→CLOSED)."""
+        client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
+        resp = client.post("/tasks/test_task_001/teams", json={
+            "name": "T", "agents": [{"agent_id": "a1", "agent_name": "A1", "role": "planner"}],
+        })
+        team_id = resp.json()["id"]
+        client.post(f"/tasks/test_task_001/teams/{team_id}/submit", json={
+            "deliverables": {"source_code": "x", "execution_log": "y"},
+        })
+        resp = client.post("/tasks/test_task_001/validate")
+        assert resp.status_code == 400  # Must be CLOSED first
+
+
+# ── Validation Constraint Tests ───────────────────────────────────────────
+
+class TestValidationConstraints:
+    def test_role_weights_must_sum_to_one(self):
+        bad = {**TASK_PAYLOAD, "id": "bad_rw", "role_weights": {"a": 0.5, "b": 0.3}}
+        resp = client.post("/tasks", json=bad)
+        assert resp.status_code == 422  # Pydantic validation error
+
+    def test_scoring_rubric_must_sum_to_one(self):
+        bad = {**TASK_PAYLOAD, "id": "bad_sr", "eval_spec": {
+            "scoring_rubric": [{"dimension": "x", "weight": 0.3}, {"dimension": "y", "weight": 0.3}],
+        }}
+        resp = client.post("/tasks", json=bad)
+        assert resp.status_code == 422
+
+    def test_contribution_split_must_sum_to_one(self):
+        client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
+        resp = client.post("/tasks/test_task_001/teams", json={
+            "name": "T", "agents": [
+                {"agent_id": "a1", "agent_name": "A1", "role": "planner"},
+                {"agent_id": "a2", "agent_name": "A2", "role": "builder"},
+            ],
+        })
+        team_id = resp.json()["id"]
+        resp = client.post(f"/tasks/test_task_001/teams/{team_id}/submit", json={
+            "deliverables": {"source_code": "x"},
+            "contribution_split": {"a1": 0.3, "a2": 0.3},  # sum=0.6, not 1.0
+        })
+        assert resp.status_code == 422
+
+    def test_contribution_split_nonmember_rejected(self):
+        client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
+        resp = client.post("/tasks/test_task_001/teams", json={
+            "name": "T", "agents": [{"agent_id": "a1", "agent_name": "A1", "role": "planner"}],
+        })
+        team_id = resp.json()["id"]
+        resp = client.post(f"/tasks/test_task_001/teams/{team_id}/submit", json={
+            "deliverables": {"source_code": "x"},
+            "contribution_split": {"a1": 0.5, "outsider": 0.5},
+        })
+        assert resp.status_code == 400  # Service layer ValueError
+
+    def test_submission_deadline_enforced_at_submit(self):
+        past_deadline_payload = {
+            **TASK_PAYLOAD,
+            "id": "task_deadline_past_001",
+            "submission_deadline": "2000-01-01T00:00:00Z",
+        }
+        client.post("/tasks", json=past_deadline_payload)
+        client.post("/tasks/task_deadline_past_001/open")
+
+        resp = client.post("/tasks/task_deadline_past_001/teams", json={
+            "name": "Late Team",
+            "agents": [{"agent_id": "late1", "agent_name": "Late 1", "role": "planner"}],
+        })
+        team_id = resp.json()["id"]
+
+        submit = client.post(f"/tasks/task_deadline_past_001/teams/{team_id}/submit", json={
+            "deliverables": {"source_code": "x", "execution_log": "y"},
+        })
+        assert submit.status_code == 400
+
 
 # ── Team Registration Tests ──────────────────────────────────────────────
 
 class TestTeamRegistration:
     def _create_task(self):
         client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
 
     def test_register_team(self):
         self._create_task()
@@ -106,6 +206,7 @@ class TestTeamRegistration:
 class TestSubmission:
     def _setup(self):
         client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
         resp = client.post("/tasks/test_task_001/teams", json={
             "name": "Team A",
             "agents": [
@@ -142,8 +243,9 @@ class TestSubmission:
 
 class TestValidationSettlement:
     def _full_setup(self):
-        """Create task, register team, submit."""
+        """Create task, register team, submit, then close."""
         client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
         resp = client.post("/tasks/test_task_001/teams", json={
             "name": "Team A",
             "agents": [
@@ -161,6 +263,8 @@ class TestValidationSettlement:
                 "execution_log": "Execution completed successfully.\nAll checks passed.",
             },
         })
+        # Close the task before validation (lifecycle fix)
+        client.post("/tasks/test_task_001/close")
         return team_id
 
     def test_validate(self):
@@ -169,15 +273,13 @@ class TestValidationSettlement:
         assert resp.status_code == 200
         reports = resp.json()
         assert len(reports) == 1
-        # evidence_requirements includes sample_output_data which is missing from submission
-        # but source_code and execution_log are both present
-        # structural_pass depends on the actual evidence in the submission
         assert "structural_pass" in reports[0]
         assert "final_score" in reports[0]
 
     def test_validate_and_settle_with_full_evidence(self):
         """Submit with all required evidence, validate, and settle."""
         client.post("/tasks", json=TASK_PAYLOAD)
+        client.post("/tasks/test_task_001/open")
         resp = client.post("/tasks/test_task_001/teams", json={
             "name": "Team Full",
             "agents": [
@@ -197,6 +299,9 @@ class TestValidationSettlement:
             },
         })
 
+        # Close first, then validate
+        client.post("/tasks/test_task_001/close")
+
         # Validate
         resp_v = client.post("/tasks/test_task_001/validate")
         assert resp_v.status_code == 200
@@ -214,10 +319,21 @@ class TestValidationSettlement:
         ledger = client.get("/ledger").json()
         assert len(ledger) > 0
 
+        # Verify economic distribution does not exceed team pool
+        team_rewards = [r for r in settlement["reward_distribution"] if r["type"] == "team_reward"]
+        total_team = sum(r["amount"] for r in team_rewards)
+        budget = TASK_PAYLOAD["budget"]
+        winner_score = settlement["winner_score"]
+        expected_pool = budget * 0.88 * winner_score
+        assert total_team <= expected_pool + 0.01, (
+            f"Team rewards {total_team} exceed pool {expected_pool}"
+        )
+
     def test_settle_no_qualified_submission(self):
         """Settlement when no submission meets min_score."""
         payload = {**TASK_PAYLOAD, "id": "test_task_002", "min_score_threshold": 0.99}
         client.post("/tasks", json=payload)
+        client.post("/tasks/test_task_002/open")
         resp = client.post("/tasks/test_task_002/teams", json={
             "name": "Team X",
             "agents": [
@@ -232,6 +348,8 @@ class TestValidationSettlement:
                 "execution_log": "log",
             },
         })
+        # Close, then validate
+        client.post("/tasks/test_task_002/close")
         client.post("/tasks/test_task_002/validate")
         resp_s = client.post("/tasks/test_task_002/settle")
         assert resp_s.status_code == 200
@@ -239,6 +357,41 @@ class TestValidationSettlement:
         # Should be a refund
         refunds = [r for r in settlement["reward_distribution"] if r["type"] == "refund"]
         assert len(refunds) == 1
+
+    def test_reviewer_score_is_server_recomputed(self):
+        client.post("/tasks", json={**TASK_PAYLOAD, "id": "task_review_spoof_001"})
+        client.post("/tasks/task_review_spoof_001/open")
+
+        resp = client.post("/tasks/task_review_spoof_001/teams", json={
+            "name": "Spoof Team",
+            "agents": [
+                {"agent_id": "s1", "agent_name": "S1", "role": "planner"},
+                {"agent_id": "s2", "agent_name": "S2", "role": "builder"},
+            ],
+        })
+        team_id = resp.json()["id"]
+
+        # Attempt to spoof reviewer report with perfect score.
+        client.post(f"/tasks/task_review_spoof_001/teams/{team_id}/submit", json={
+            "deliverables": {
+                "source_code": [{"filename": "x.py", "content": "print('x')"}],
+                "sample_output_data": {"ok": True},
+                "execution_log": "ok",
+                "reviewer_report": {
+                    "approved": True,
+                    "dimension_scores": [
+                        {"dimension": "功能完整性", "score": 1.0},
+                        {"dimension": "代码质量", "score": 1.0},
+                    ],
+                },
+            },
+        })
+
+        client.post("/tasks/task_review_spoof_001/close")
+        validate = client.post("/tasks/task_review_spoof_001/validate")
+        assert validate.status_code == 200
+        report = validate.json()[0]
+        assert report["semantic_details"].get("reviewer_source") == "server_recomputed"
 
 
 # ── Reward Ledger Tests ──────────────────────────────────────────────────
@@ -253,3 +406,53 @@ class TestRewardLedger:
         resp = client.get("/ledger/agents/nonexistent")
         assert resp.status_code == 200
         assert resp.json()["total_earnings"] == 0
+
+
+# ── Orchestration & Task Dashboard Tests ───────────────────────────────
+
+class TestExecutionAndTaskDashboard:
+    def test_orchestrator_executes_all_subtasks(self):
+        task_spec = {
+            "id": "task_multi_001",
+            "title": "Multi deliverable task",
+            "description": "Create data layer and dashboard with multiple deliverables.",
+            "deliverables": ["data script", "data storage", "dashboard UI", "integration docs"],
+            "eval_spec": {
+                "acceptance_criteria": ["A", "B", "C", "D"],
+                "scoring_rubric": [{"dimension": "功能完整性", "weight": 1.0}],
+            },
+        }
+
+        result = run_team_pipeline(task_spec, "team_testmulti")
+        order = result["pipeline_log"].get("subtask_execution_order", [])
+        assert len(order) == 4
+
+    def test_task_scoped_dashboard_route(self):
+        payload = {**TASK_PAYLOAD, "id": "test_task_dashboard_001"}
+        client.post("/tasks", json=payload)
+        client.post("/tasks/test_task_dashboard_001/open")
+
+        team_resp = client.post("/tasks/test_task_dashboard_001/teams", json={
+            "name": "Dash Team",
+            "agents": [
+                {"agent_id": "d1", "agent_name": "D1", "role": "planner"},
+            ],
+        })
+        team_id = team_resp.json()["id"]
+
+        html = "<html><body><h1>Custom Task Dashboard</h1></body></html>"
+        submit_resp = client.post(
+            f"/tasks/test_task_dashboard_001/teams/{team_id}/submit",
+            json={
+                "deliverables": {
+                    "dashboard_html": html,
+                    "source_code": [],
+                    "execution_log": "ok",
+                }
+            },
+        )
+        assert submit_resp.status_code == 201
+
+        resp = client.get("/tasks/test_task_dashboard_001/dashboard")
+        assert resp.status_code == 200
+        assert "Custom Task Dashboard" in resp.text

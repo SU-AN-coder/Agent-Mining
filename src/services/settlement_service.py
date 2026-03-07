@@ -1,17 +1,51 @@
 """Validation & Settlement service."""
 import uuid
-from datetime import datetime
+from collections import Counter
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
-from src.config import WINNER_SHARE, VALIDATOR_SHARE, PROTOCOL_SHARE
+from src.config import WINNER_SHARE, VALIDATOR_SHARE, PROTOCOL_SHARE, utcnow
+from src.agents.reviewer import ReviewerAgent
 from src.models.task import Task, TaskStatus
 from src.models.submission import Submission
 from src.models.validation_report import ValidationReport
 from src.models.reward_ledger import RewardLedger, RewardType
 from src.models.team import Team, TeamAgent
 from src.services.task_service import update_task_status
+
+
+def _compute_server_reviewer_score(task: Task, sub: Submission) -> tuple[float, Dict[str, Any]]:
+    """Compute reviewer score on the server side (not from client-provided report)."""
+    deliverables = sub.deliverables or {}
+
+    source = deliverables.get("source_code", [])
+    source_files = source if isinstance(source, list) else [{"filename": "source.txt", "content": str(source)}]
+
+    synthetic_builder_output = {
+        "source_files": source_files,
+        "sample_output_data": deliverables.get("sample_output_data", {}),
+        "execution_log": deliverables.get("execution_log", ""),
+    }
+
+    reviewer = ReviewerAgent(agent_id="validator_reviewer", name="Validator Reviewer")
+    report = reviewer.execute({
+        "builder_outputs": [synthetic_builder_output],
+        "eval_spec": task.eval_spec or {},
+    })
+
+    dim_scores = report.get("dimension_scores", [])
+    numeric = [
+        float(item.get("score"))
+        for item in dim_scores
+        if isinstance(item, dict) and isinstance(item.get("score"), (int, float))
+    ]
+    if numeric:
+        score = sum(numeric) / len(numeric)
+    else:
+        score = 0.75 if report.get("approved") else 0.35
+
+    return max(0.0, min(1.0, round(score, 4))), report
 
 
 def validate_task(
@@ -25,11 +59,12 @@ def validate_task(
     if not task:
         raise ValueError(f"Task {task_id} not found")
 
-    # Allow validation from OPEN (auto-close) or CLOSED
-    if TaskStatus(task.status) == TaskStatus.OPEN:
-        update_task_status(db, task_id, TaskStatus.CLOSED)
-    elif TaskStatus(task.status) != TaskStatus.CLOSED:
-        raise ValueError(f"Task must be CLOSED to validate, current: {task.status}")
+    # Spec requires task to be CLOSED before validation
+    if TaskStatus(task.status) != TaskStatus.CLOSED:
+        raise ValueError(
+            f"Task must be CLOSED to validate, current: {task.status}. "
+            f"Lifecycle: PUBLISHED → OPEN → CLOSED → VALIDATING → SETTLED"
+        )
 
     update_task_status(db, task_id, TaskStatus.VALIDATING)
 
@@ -49,9 +84,24 @@ def validate_task(
         # Semantic check (only if structural passed)
         if structural_pass:
             semantic_result = semantic_validator.validate(task, sub)
-            semantic_score = semantic_result.get("weighted_score", 0.0)
+            validator_semantic_score = float(semantic_result.get("weighted_score", 0.0))
+            reviewer_score, reviewer_report = _compute_server_reviewer_score(task, sub)
+
+            semantic_score = round(
+                0.8 * validator_semantic_score + 0.2 * reviewer_score,
+                4,
+            )
             semantic_details = semantic_result
-            method = semantic_result.get("method", "rule_engine")
+            semantic_details["validator_semantic_score"] = round(validator_semantic_score, 4)
+            semantic_details["reviewer_score"] = round(reviewer_score, 4)
+            semantic_details["blended_semantic_score"] = semantic_score
+            semantic_details["reviewer_source"] = "server_recomputed"
+            semantic_details["reviewer_report"] = reviewer_report
+            semantic_details["blend_weights"] = {
+                "validator": 0.8,
+                "reviewer": 0.2,
+            }
+            method = f"{semantic_result.get('method', 'rule_engine')}+reviewer"
         else:
             semantic_score = 0.0
             semantic_details = {"skipped": True, "reason": "structural validation failed"}
@@ -70,7 +120,7 @@ def validate_task(
             semantic_details=semantic_details,
             validation_method=method,
             final_score=final_score,
-            validated_at=datetime.utcnow(),
+            validated_at=utcnow(),
         )
         db.add(report)
         reports.append(report)
@@ -170,13 +220,22 @@ def settle_task(db: Session, task_id: str) -> Dict[str, Any]:
         else:
             # Use role_weights from task
             role_weights = task.role_weights or {}
+
+            # Map each agent role to its weight key (builder_* → builder)
+            def _weight_key(role: str) -> str:
+                if role.startswith("builder"):
+                    return "builder"
+                return role
+
+            # Count agents sharing each weight key to split proportionally
+            key_counts = Counter(_weight_key(ta.role) for ta in team_agents)
+
             for ta in team_agents:
-                # Map agent role to weight key
-                weight_key = ta.role
-                # Handle builder_data / builder_dashboard → builder
-                if weight_key.startswith("builder"):
-                    weight_key = "builder"
-                weight = role_weights.get(weight_key, 0.0)
+                wk = _weight_key(ta.role)
+                base_weight = role_weights.get(wk, 0.0)
+                # Split weight evenly among agents sharing the same key
+                share_count = key_counts[wk]
+                weight = base_weight / share_count if share_count > 0 else 0.0
                 agent_reward = team_pool * weight
                 ledger = RewardLedger(
                     id=f"rl_{uuid.uuid4().hex[:8]}",

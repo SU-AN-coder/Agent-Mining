@@ -1,15 +1,15 @@
 """Task management service."""
-from datetime import datetime
 from typing import List, Optional
 
 from sqlalchemy.orm import Session
 
+from src.config import utcnow
 from src.models.task import Task, TaskStatus
 from src.schemas.schemas import TaskCreate
 
 
 def create_task(db: Session, data: TaskCreate) -> Task:
-    """Create a new task from a Problem Template."""
+    """Create a new task from a Problem Template (starts as PUBLISHED)."""
     task = Task(
         id=data.id,
         title=data.title,
@@ -22,10 +22,10 @@ def create_task(db: Session, data: TaskCreate) -> Task:
         submission_deadline=data.submission_deadline,
         tiebreaker_rule=data.tiebreaker_rule,
         eval_spec=data.eval_spec.model_dump(),
-        status=TaskStatus.OPEN,  # MVP: directly OPEN on creation
+        status=TaskStatus.PUBLISHED,
         publisher_id=data.publisher_id,
-        created_at=datetime.utcnow(),
-        updated_at=datetime.utcnow(),
+        created_at=utcnow(),
+        updated_at=utcnow(),
     )
     db.add(task)
     db.commit()
@@ -67,7 +67,7 @@ def update_task_status(db: Session, task_id: str, new_status: TaskStatus) -> Tas
         )
 
     task.status = new_status
-    task.updated_at = datetime.utcnow()
+    task.updated_at = utcnow()
     db.commit()
     db.refresh(task)
     return task

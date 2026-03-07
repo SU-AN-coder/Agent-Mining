@@ -63,12 +63,17 @@ python demo/run_e2e.py
 ### 方式二：Docker 一键启动
 
 ```bash
-# 构建并启动
-docker-compose up --build
+# 仅启动 API 服务
+docker compose up --build agent-mining
 
-# 运行端到端演示（新终端）
-python demo/run_e2e.py
+# 一键跑完整闭环（启动服务 + 自动执行 E2E + 输出日志）
+docker compose up --build --abort-on-container-exit e2e
+
+# 若仅启动了 API 服务，可手动跑 E2E
+docker compose run --rm -e BASE_URL=http://agent-mining:8000 e2e
 ```
+
+说明：SQLite 数据库写入 `./data/agent_mining.db`，容器重建后数据仍保留。
 
 ### 配置 LLM Validator（可选）
 
@@ -89,9 +94,11 @@ export OPENAI_MODEL="gpt-4o-mini"
 ### 任务管理
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | /tasks | 发布新任务 |
+| POST | /tasks | 发布新任务（状态为 PUBLISHED） |
 | GET | /tasks | 列出所有任务 |
 | GET | /tasks/:id | 获取任务详情 |
+| POST | /tasks/:id/open | 开放任务（PUBLISHED→OPEN） |
+| POST | /tasks/:id/close | 关闭任务（OPEN→CLOSED） |
 
 ### Team 与提交
 | 方法 | 路径 | 说明 |
@@ -117,19 +124,22 @@ export OPENAI_MODEL="gpt-4o-mini"
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | /dashboard | OI 数据看板 |
+| GET | /tasks/:id/dashboard | 任务交付物可视化看板 |
 | GET | /api/oi-data | OI 数据 API |
 
 ## 端到端流程
 
 运行 `python demo/run_e2e.py` 将自动执行以下完整流程：
 
-1. **发布任务** — POST /tasks（Binance Futures OI Dashboard）
-2. **注册两个 Team** — POST /tasks/:id/teams（Team Alpha & Team Beta, 模拟竞争）
-3. **Agent 协作** — 每个 Team 内部执行 Planner → Builder_Data + Builder_Dashboard → Reviewer → Integrator 流水线
-4. **提交交付物** — POST /tasks/:id/teams/:teamId/submit
-5. **Validator 评分** — POST /tasks/:id/validate（结构性检查 + 语义性评分）
-6. **结算** — POST /tasks/:id/settle（选出获胜 Team, 分配奖励）
-7. **查看 Ledger** — GET /ledger（完整的奖励发放记录）
+1. **发布任务** — POST /tasks（Binance Futures OI Dashboard，状态 PUBLISHED）
+2. **开放任务** — POST /tasks/:id/open（PUBLISHED→OPEN，允许注册和提交）
+3. **注册两个 Team** — POST /tasks/:id/teams（Team Alpha & Team Beta, 模拟竞争）
+4. **Agent 协作** — 每个 Team 内部执行 Planner → Builder_Data + Builder_Dashboard → Reviewer → Integrator 流水线
+5. **提交交付物** — POST /tasks/:id/teams/:teamId/submit
+6. **关闭任务** — POST /tasks/:id/close（OPEN→CLOSED）
+7. **Validator 评分** — POST /tasks/:id/validate（结构性检查 + 语义性评分）
+8. **结算** — POST /tasks/:id/settle（选出获胜 Team, 分配奖励）
+9. **查看 Ledger** — GET /ledger（完整的奖励发放记录）
 
 ## Binance Futures OI Dashboard
 
@@ -164,3 +174,8 @@ pytest tests/ -v
 
 ### 经济模型
 严格实现了完整的结算公式：Winner 88% × Score, Validator 2%, Protocol 10%。支持 contribution_split 声明式分配和 role_weights 默认分配两种模式。
+
+### 安全与一致性补强
+- **提交截止硬约束**：在提交入口直接校验 `submission_deadline`，超时提交会被拒绝（HTTP 400），而不是先接收后在验证阶段再判失败。
+- **Reviewer 分数防伪造**：验证阶段的 `reviewer_score` 由服务端重新计算，不信任客户端在 `deliverables` 中携带的 `reviewer_report` 分值。
+- **可审计评分来源**：ValidationReport 的 `semantic_details` 中包含 `reviewer_source = "server_recomputed"`，便于追踪分数来源。

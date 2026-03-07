@@ -1,8 +1,8 @@
 """Task ORM model."""
 import enum
-from datetime import datetime
 
 from sqlalchemy import Column, String, Float, Text, DateTime, Enum, JSON
+from src.config import utcnow
 from src.database import Base
 
 
@@ -41,5 +41,5 @@ class Task(Base):
     status = Column(Enum(TaskStatus), nullable=False, default=TaskStatus.PUBLISHED)
     publisher_id = Column(String, nullable=True)
 
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
