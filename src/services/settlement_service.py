@@ -1,6 +1,7 @@
 """Validation & Settlement service."""
 import uuid
 from collections import Counter
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy.orm import Session
@@ -358,14 +359,23 @@ def get_task_result(db: Session, task_id: str) -> Dict[str, Any]:
             "type": lr.reward_type.value if hasattr(lr.reward_type, 'value') else lr.reward_type,
         })
 
-    # Determine winner
+    # Determine winner with the same tie-break rule as settlement:
+    # highest final_score, then earliest submission.
     winner = None
     winner_score = None
-    if all_scores:
-        best = max(all_scores, key=lambda x: x["final_score"])
-        if best["final_score"] >= task.min_score_threshold:
-            winner = best["team_id"]
-            winner_score = best["final_score"]
+    if reports:
+        sorted_reports = sorted(
+            reports,
+            key=lambda r: (
+                -r.final_score,
+                submissions_map.get(r.submission_id).submitted_at
+                if submissions_map.get(r.submission_id) else datetime.max,
+            ),
+        )
+        best = sorted_reports[0]
+        if best.final_score >= task.min_score_threshold:
+            winner = best.team_id
+            winner_score = best.final_score
 
     return {
         "task_id": task_id,

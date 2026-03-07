@@ -101,7 +101,7 @@ class TeamAgentCreate(BaseModel):
 
 class TeamCreate(BaseModel):
     name: str
-    agents: List[TeamAgentCreate]
+    agents: List[TeamAgentCreate] = Field(..., min_length=1)
 
 
 class TeamAgentResponse(BaseModel):

@@ -23,7 +23,7 @@ economics:
     integrator: 0.15
 
 scheduling:
-  submission_deadline: "2025-07-01T00:00:00Z"
+  submission_deadline: "2099-12-31T00:00:00Z"
   tiebreaker_rule: "earliest_submission"
 
 eval_spec:

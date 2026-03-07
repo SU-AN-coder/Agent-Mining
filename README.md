@@ -153,7 +153,7 @@ export OPENAI_MODEL="gpt-4o-mini"
 ## 运行测试
 
 ```bash
-pytest tests/ -v
+python -m pytest tests/ -v
 ```
 
 ## 技术栈
