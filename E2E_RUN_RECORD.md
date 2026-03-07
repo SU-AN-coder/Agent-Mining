@@ -228,4 +228,9 @@ INFO:     127.0.0.1:52038 - "GET /ledger/agents/agent_reviewer_a HTTP/1.1" 200 O
 INFO:     127.0.0.1:52040 - "GET /ledger/agents/agent_integrator_a HTTP/1.1" 200 OK
 INFO:     127.0.0.1:52042 - "GET /tasks/task_binance_oi_dashboard/result HTTP/1.1" 200 OK
 ```
-![alt text](image.png)
+
+## 相关wagger API调用截图
+
+- ![alt text](image.png)
+- ![alt text](image-1.png)
+- ![alt text](image-2.png)
